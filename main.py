@@ -8,21 +8,43 @@ from pydantic import BaseModel
 from sqlalchemy.orm import joinedload
 from datetime import datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
+from contextlib import asynccontextmanager
 import os
 
 from database import get_db, init_db
 from models import Client, MonthlyCharge, PaymentTransaction, ClientStatus, ChargeStatus, SystemSetting, PaymentMethod, WaitingList
 
-app = FastAPI(title="Boat Storage Management API")
+# --- EVENTOS DE INICIO ---
+# En Vercel cada arranque en frío ejecutaría create_all (consultas extra a la DB).
+# Las tablas ya existen en Supabase, así que solo se crean si se pide explícitamente.
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if os.getenv("INIT_DB_ON_STARTUP", "false").lower() == "true":
+        init_db()
+    yield
+
+app = FastAPI(title="Boat Storage Management API", lifespan=lifespan)
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
-limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
+def get_client_ip(request: Request) -> str:
+    # Detrás del proxy de Vercel, request.client.host no es la IP real del cliente.
+    # Vercel pone la IP del cliente como primer valor de x-forwarded-for.
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return get_remote_address(request)
+
+# Nota: el almacenamiento es en memoria, por instancia. En serverless los límites
+# son aproximados (cada instancia cuenta por separado).
+limiter = Limiter(key_func=get_client_ip, default_limits=["60/minute"])
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)# --- CONFIGURACIÓN DE CORS ---
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# --- CONFIGURACIÓN DE CORS ---
 origins = [
     "http://localhost:3000",
     "https://guarderialachueca.com"
@@ -226,11 +248,6 @@ class WaitingListResponse(BaseModel):
     class Config:
         from_attributes = True
 
-# --- EVENTOS DE INICIO ---
-@app.on_event("startup")
-def on_startup():
-    init_db()
-
 @app.get("/")
 def read_root():
     return {"message": "Boat Storage Management API", "status": "running"}
@@ -375,7 +392,8 @@ def generate_monthly_debt(
     x_webhook_secret: str = Header(None),
     db: Session = Depends(get_db)
 ):
-    if WEBHOOK_SECRET and x_webhook_secret != WEBHOOK_SECRET:
+    # Si WEBHOOK_SECRET no está configurada, el endpoint queda cerrado (antes quedaba abierto).
+    if not WEBHOOK_SECRET or x_webhook_secret != WEBHOOK_SECRET:
          raise HTTPException(status_code=403, detail="Clave de generacion invalida")
     
     active_clients = db.query(Client).filter(Client.status == ClientStatus.ACTIVE, Client.is_active == True).all()
