@@ -22,26 +22,24 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 
 - `GET /` - API status
 - `GET /clients/{phone}` - Get client info and debt status
-- `POST /webhook/generate-monthly-debt` - Generate monthly payments (requires `x-webhook-secret` header)
-- `GET /health` - Health check
+- `POST /webhook/generate-monthly-debt` - Generate monthly payments (requires `x-webhook-secret` header; called from the admin panel)
+- `GET /docs` - Interactive API docs
 
-## Deploy to Railway
+## Deploy to Vercel
 
-1. Create new project on Railway
-2. Add PostgreSQL database
-3. Connect GitHub repo
-4. Set environment variables:
-   - `DATABASE_URL` (auto-populated)
-   - `WEBHOOK_SECRET`
+Vercel detects FastAPI automatically (`app` in `main.py`, dependencies from `requirements.txt`, Python version from `.python-version`). No `vercel.json` is needed.
+
+1. In Vercel: **Add New → Project** and import this GitHub repo. Framework preset: FastAPI. Root directory: `/`.
+2. Set environment variables (see `.env.example`):
+   - `DATABASE_URL` — Supabase **Transaction pooler** URL (port 6543). The direct connection (port 5432) is IPv6-only and won't work from Vercel.
+   - `ADMIN_SECRET`
+   - `WEBHOOK_SECRET` — required; without it the generate-debt endpoint returns 403.
    - `MONTHLY_FEE`
-5. Railway will auto-detect Python and deploy
+3. **Settings → Functions → Function Region**: pick the region closest to the Supabase project.
+4. Deploy and check `https://<project>.vercel.app/docs`.
+5. Point the frontend's `NEXT_PUBLIC_API_URL` to the new URL and redeploy the frontend.
 
-## Cron Job Setup
-
-Use a service like cron-job.org or Railway Cron to hit:
-```
-POST https://your-api.railway.app/webhook/generate-monthly-debt
-Headers: x-webhook-secret: your-secret
-```
-
-Schedule: First day of each month at 00:00
+Notes:
+- SQLAlchemy uses `NullPool`: connection pooling is done by Supabase (Supavisor).
+- Tables are not created on startup. For a fresh local database set `INIT_DB_ON_STARTUP=true`.
+- Rate limiting (slowapi) is in-memory per instance, so limits are approximate on serverless.
